@@ -81,3 +81,66 @@ function random_covered_room(rng; size = 4:8, Lmax = 5, extra = 0, restarts = 10
     end
     error("could not place the sensors: use a larger room or fewer extra sensors")
 end
+
+# ---- Rooms with chosen properties (for the web page) ----
+
+# All rails with the given lengths. Length 0 is a stationary sensor.
+function rails_with(a, b, lengths; walls = false)
+    m = walls ? 0 : 1                                    # smallest distance from the walls
+    return [[((x, y), (1, 0), L) for L in lengths for x in m:a-m-L for y in m:b-m];
+            [((x, y), (0, 1), L) for L in lengths if L > 0 for x in m:a-m for y in m:b-m-L]]
+end
+
+is_stationary(S::Sensor) = S.L == 0
+touches_wall(S::Sensor, a, b) =
+    any(x in (0, a) || y in (0, b) for (x, y) in (S.A, S.A .+ S.L .* S.u))
+
+# A room with exactly n sensors and period p (p even).
+# If overlap, stationary or walls is true, the room contains at least one such case;
+# if it is false, there is none. If covered is true, every square is covered at some time.
+# Returns nothing if no such room was found.
+function room_with(rng, a, b, n, p; overlap = false, stationary = false, walls = false,
+                   covered = false, restarts = 40, candidates = 30)
+    # 2L must divide p for every rail, so only these lengths are possible
+    longest = min(maximum((a, b)) - (walls ? 0 : 2), 10)
+    lengths = [L for L in 1:longest if p % 2L == 0]
+    isempty(lengths) && return nothing
+    rails = Dict(L => rails_with(a, b, [L]; walls) for L in [0; lengths])
+    squares(S) = [(i, j) for i in 0:a-1 for j in 0:b-1 if rail_covers((S.A, S.u, S.L), (i, j))]
+    for _ in 1:(covered ? restarts : 10)
+        sensors, seen = Sensor[], Set{Tuple{Int,Int}}()
+        # what the room still needs
+        needs = Set(k for (k, v) in (:overlap => overlap, :stationary => stationary, :walls => walls) if v)
+        for _ in 1:n
+            # First draw a length, so that long and short rails are mixed;
+            # then choose the best place for it.
+            still = stationary && (:stationary in needs ? rand(rng) < 0.5 : rand(rng) < 0.1)
+            L = still ? 0 : rand(rng, lengths)
+            covered && !still && (L = max(L, rand(rng, lengths)))      # longer rails help to cover
+            best, best_score, best_has = nothing, -1, Symbol[]
+            for _ in 1:candidates
+                S = random_sensor(rng, rails[L])
+                meets = any(sensors_meet(S, T) for T in sensors)
+                meets && !overlap && continue
+                has = Symbol[]
+                meets && push!(has, :overlap)
+                is_stationary(S) && push!(has, :stationary)
+                touches_wall(S, a, b) && push!(has, :walls)
+                score = 1000 * count(in(needs), has)
+                covered && (score += count(!in(seen), squares(S)))
+                if score > best_score
+                    best, best_score, best_has = S, score, has
+                end
+            end
+            best === nothing && break
+            push!(sensors, best)
+            union!(seen, squares(best))
+            setdiff!(needs, best_has)
+        end
+        if length(sensors) == n && isempty(needs) && (!covered || length(seen) == a * b)
+            room = Room(a, b, sensors)
+            period(room) == p && return room
+        end
+    end
+    return nothing
+end

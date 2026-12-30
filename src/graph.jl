@@ -92,12 +92,9 @@ struct ThiefPath
     routes::Vector{Vector{Cell}}    # routes[i]: all places he visits from time i-1 to time i
 end
 
-# Find a closed thief path, or return nothing if the thief is always caught.
-# Follow arrows (waiting whenever possible) until some node repeats.
-function thief_path(F, p::Int; strict = true, speed = 1)
-    G = prune(thief_graph(F, p; strict, speed))
-    isempty(G) && return nothing
-    v = minimum(w for w in keys(G) if w[3] == 0)
+# Follow arrows from v (waiting whenever possible) until some node repeats.
+# G must be pruned. Returns the closed part as a list of nodes, starting at time 0.
+function follow_arrows(G::Arrows, v::Cell)
     path, visited = Cell[], Dict{Cell,Int}()
     while !haskey(visited, v)
         push!(path, v)
@@ -105,13 +102,23 @@ function thief_path(F, p::Int; strict = true, speed = 1)
         v = first(G[v])                 # the nearest place is always listed first
     end
     cycle = path[visited[v]:end]
-    start = findfirst(w -> w[3] == 0, cycle)         # begin at time 0
+    start = findfirst(w -> w[3] == 0, cycle)
     cycle = circshift(cycle, 1 - start)
-    push!(cycle, cycle[1])
+    return push!(cycle, cycle[1])
+end
 
+# Add the routes between the nodes
+function with_routes(F, p::Int, nodes; strict = true, speed = 1)
     S = FreeSpace(F, p, strict)
-    routes = [route(S, cycle[i], cycle[i+1], speed) for i in 1:length(cycle)-1]
-    return ThiefPath(cycle, routes)
+    return ThiefPath(nodes, [route(S, nodes[i], nodes[i+1], speed) for i in 1:length(nodes)-1])
+end
+
+# Find a closed thief path, or return nothing if the thief is always caught.
+function thief_path(F, p::Int; strict = true, speed = 1)
+    G = prune(thief_graph(F, p; strict, speed))
+    isempty(G) && return nothing
+    v = minimum(w for w in keys(G) if w[3] == 0)
+    return with_routes(F, p, follow_arrows(G, v); strict, speed)
 end
 
 # A shortest route from v to w (one time unit later): [v, ..., place of w]

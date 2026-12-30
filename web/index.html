@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Evasion Problem</title>
+<style>
+  :root { color-scheme: light; --red: #d62222; --blue: #1a56db; --ink: #1d2025; --soft: #5c6370; --line: #d5d8de; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; color: var(--ink); font: 16px/1.45 system-ui, sans-serif; }
+  [hidden] { display: none !important; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 20px 40px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .intro { margin: 0 0 20px; color: var(--soft); max-width: 65ch; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 32px; align-items: start; }
+  canvas { display: block; width: 100%; }
+  .player { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+  .player input { flex: 1; min-width: 0; }
+  #clock { width: 7.5em; text-align: right; font-variant-numeric: tabular-nums; }
+  #result { margin: 0 0 12px; min-height: 3em; }
+  #result strong { display: block; font-size: 1.1rem; }
+  form > label, fieldset { display: block; margin: 0 0 16px; }
+  fieldset { border: 0; padding: 0; }
+  fieldset label { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; }
+  .name { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 4px; }
+  select, form input[type=range] { width: 100%; margin: 0; }
+  select, button { font: inherit; color: inherit; min-height: 40px; padding: 6px 12px; border: 1px solid #a9aeb8; border-radius: 6px; background: #fff; }
+  button { cursor: pointer; }
+  button:hover { background: #f2f3f5; }
+  #play { min-width: 84px; }
+  #another { width: 100%; }
+  input { accent-color: var(--ink); }
+  :focus-visible { outline: 3px solid #8ab0ff; outline-offset: 2px; }
+  #hint { margin: 10px 0 0; font-size: .9rem; color: var(--soft); min-height: 2.7em; }
+  .paths { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+  button:disabled { color: #8b909b; border-color: #d5d8de; cursor: default; background: #fff; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0; margin: 14px 0 0; list-style: none; font-size: .9rem; color: var(--soft); }
+  .legend li { display: flex; align-items: center; gap: 7px; }
+  .legend i { width: 13px; height: 13px; }
+  .dot { border-radius: 50%; }
+  @media (max-width: 760px) { .layout { grid-template-columns: 1fr; gap: 24px; } main { padding: 16px 14px 32px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>The Evasion Problem</h1>
+  <p class="intro">Sensors move back and forth on rails. Can a thief stay in the room forever without being seen?</p>
+  <div class="layout">
+    <section aria-label="Animation">
+      <p id="result" aria-live="polite"></p>
+      <canvas id="room" role="img" aria-label="The room seen from above"></canvas>
+      <div class="player">
+        <button id="play" type="button">Pause</button>
+        <input id="time" type="range" min="0" step="0.01" value="0" aria-label="Time">
+        <span id="clock"></span>
+      </div>
+      <div class="paths" id="paths">
+        <button id="previous" type="button">Previous path</button>
+        <button id="next" type="button">Next path</button>
+        <span id="which" aria-live="polite"></span>
+      </div>
+      <ul class="legend">
+        <li><i class="dot" style="background:var(--red)"></i>sensor on its rail</li>
+        <li><i style="background:#f3b3b3"></i>covered area</li>
+        <li id="key-thief"><i class="dot" style="background:var(--blue)"></i>thief</li>
+        <li id="key-places"><i style="background:#bcd3fb"></i>where the thief could still be</li>
+      </ul>
+    </section>
+    <form onsubmit="return false">
+      <label><span class="name">Room size</span><select id="size"></select></label>
+      <label><span class="name">Number of sensors <output id="count"></output></span><input id="sensors" type="range" step="1"></label>
+      <label><span class="name">Thief speed</span>
+        <select id="speed">
+          <option value="1">Same as the sensors</option>
+          <option value="2">2 times as fast</option>
+          <option value="3">3 times as fast</option>
+        </select></label>
+      <fieldset>
+        <legend class="name">Sensors can</legend>
+        <label><input type="checkbox" id="overlap">overlap (be at the same point)</label>
+        <label><input type="checkbox" id="stationary">be stationary</label>
+        <label><input type="checkbox" id="walls">be on the walls</label>
+      </fieldset>
+      <fieldset>
+        <legend class="name">Room</legend>
+        <label><input type="checkbox" id="covered" checked>every square is covered at some time</label>
+      </fieldset>
+      <button id="another" type="button">Another room</button>
+      <p id="hint" aria-live="polite"></p>
+    </form>
+  </div>
+</main>
+<script src="data/sizes.js"></script>
+<script>
+// The rooms are solved by Julia (scripts/make_rooms.jl) and stored in the folder "data",
+// one file per room size. See src/export.jl for the format. A file is loaded when its size is
+// chosen; it calls addRooms(...). They are .js files, because browsers don't let a page that
+// was opened by double-click read .json files.
+const ROOMS = {};
+const addRooms = rooms => Object.assign(ROOMS, rooms);
+const loaded = {};                      // size => promise that its file has been read
+function load(size) {
+  return loaded[size] ??= new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = `data/${size}.js`;
+    script.onload = resolve;
+    script.onerror = () => { delete loaded[size]; reject(); };
+    document.head.append(script);
+  });
+}
+const DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_" +
+  Array.from({length: 80}, (_, i) => String.fromCharCode(256 + i)).join("");
+const MOST_PATHS = 15;                  // Julia keeps at most this many paths per room
+const STEPS_PER_SECOND = 2;
+const $ = id => document.getElementById(id);
+const CHECKS = ["covered", "overlap", "stationary", "walls"];
+
+let room, variant = 0, path = 0, time = 0, loop = 1, last = null;
+let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// ---- choosing a room ----
+const settings = () => CHECKS.map(id => +$(id).checked).join("");
+const key = n => `${$("size").value},${n},${settings()}`;
+const available = () => Array.from({length: 20}, (_, i) => i + 1).filter(n => ROOMS[key(n)]);
+
+function decode(code, speed) {
+  const [a, b] = $("size").value.split("x").map(Number);
+  const [period, text, ...results] = code;
+  const sensors = [];
+  for (let i = 0; i < text.length; i += 5) {
+    const [x, y, down, L, phase] = [...text.slice(i, i + 5)].map(c => DIGITS.indexOf(c));
+    sensors.push({x, y, down, L, phase});
+  }
+  let k = speed - 1;
+  while (results[k] === "=") k--;
+  const escapes = results[k][0] === "E", parts = results[k].slice(1).split(",");
+  const square = c => { const q = DIGITS.indexOf(c); return [q % a + 0.5, Math.floor(q / a) + 0.5]; };
+  return {a, b, period, sensors, escapes,
+    paths: escapes ? parts.map(text => decodePath(text, square)) : [],
+    possible: escapes ? [] : parts.map(part => [...part].map(square))};
+}
+
+// "214ll.3rr." = start at square 2, wait 14 time units, 2 steps left, wait 3, 2 steps right
+function decodePath(text, square) {
+  const MOVES = {r: [1, 0], l: [-1, 0], d: [0, 1], u: [0, -1]};
+  let here = square(text[0]);
+  const routes = [];                    // for each time unit: all places he visits
+  for (const [, waits, steps] of text.slice(1).matchAll(/(\d+)|([rlud]+)\./g)) {
+    if (waits) for (let i = 0; i < +waits; i++) routes.push([here]);
+    else routes.push([here, ...[...steps].map(m => here = [here[0] + MOVES[m][0], here[1] + MOVES[m][1]])]);
+  }
+  return routes;
+}
+
+async function show(restart = true) {
+  const size = $("size").value;
+  try {
+    await load(size);
+  } catch {
+    $("result").innerHTML = `<strong>Could not load the rooms.</strong>The file data/${size}.js is missing. Keep the folder "data" next to index.html.`;
+    return;
+  }
+  if (size !== $("size").value) return;      // another size was chosen in the meantime
+  // use the nearest number of sensors for which there is a room
+  const counts = available(), wanted = +$("sensors").value;
+  const n = counts.reduce((best, c) => Math.abs(c - wanted) < Math.abs(best - wanted) ? c : best);
+  $("sensors").min = counts[0];
+  $("sensors").max = counts[counts.length - 1];
+  $("sensors").value = n;
+  $("count").textContent = n;
+  $("hint").textContent = n === wanted ? "" : `Changed to ${n} sensors: no room with ${wanted} was prepared for these settings.`;
+
+  const list = ROOMS[key(n)];
+  variant %= list.length;
+  room = decode(list[variant], +$("speed").value);
+  const isFigure2 = key(n) === "8x8,6,1000" && variant === 0;
+  if (isFigure2 && n === wanted) $("hint").textContent = "This is the example from Figure 2 of the assignment.";
+  $("another").disabled = list.length < 2;
+
+  if (restart) { path = 0; time = 0; }
+  path = Math.min(path, Math.max(room.paths.length - 1, 0));
+  showPath();
+  resize();
+}
+
+function showPath() {
+  // the animation repeats after one period; if the thief is caught later than that,
+  // it runs for as many periods as needed
+  const caught = room.possible.length, count = room.paths.length;
+  loop = room.escapes ? room.paths[path].length : room.period * Math.ceil((caught + 2) / room.period);
+  $("result").innerHTML = room.escapes
+    ? `<strong>The thief can escape.</strong>He can repeat this path forever. The period is ${room.period}.`
+    : `<strong>The thief is always caught.</strong>Wherever he starts, he is seen before time ${caught}. The period is ${room.period}.`;
+  $("paths").hidden = !room.escapes;
+  if (room.escapes) {
+    const steps = room.paths[path].reduce((sum, route) => sum + route.length - 1, 0);
+    $("which").textContent = `Path ${path + 1} of ${count}${count === MOST_PATHS ? " or more" : ""}: ` +
+      (steps ? `${steps} steps` : "he stands still");
+    $("previous").disabled = $("next").disabled = count < 2;
+  }
+  $("key-thief").hidden = !room.escapes;
+  $("key-places").hidden = room.escapes;
+  $("time").max = loop;
+  if (time >= loop) time = 0;
+}
+
+// ---- positions ----
+function sensorAt(s, t) {
+  const cycle = Math.max(2 * s.L, 1), phase = (s.phase + t) % cycle;
+  const d = s.L ? Math.min(phase, cycle - phase) : 0;
+  return [s.x + (s.down ? 0 : d), s.y + (s.down ? d : 0)];
+}
+function thiefAt(t) {
+  const routes = room.paths[path], unit = Math.min(Math.floor(t), routes.length - 1), route = routes[unit];
+  const s = (t - unit) * (route.length - 1), k = Math.min(Math.floor(s), route.length - 1);
+  const p = route[k], q = route[Math.min(k + 1, route.length - 1)];
+  return [p[0] + (s - k) * (q[0] - p[0]), p[1] + (s - k) * (q[1] - p[1])];
+}
+
+// ---- drawing ----
+const canvas = $("room"), g = canvas.getContext("2d");
+let unit = 60;
+const EDGE = 14;                       // space for sensors on the walls
+
+function resize() {
+  // the same scale fits every room: at most the column width and 66% of the window height
+  const width = Math.min(canvas.parentElement.clientWidth, innerHeight * 0.66 * room.a / room.b);
+  const ratio = devicePixelRatio || 1;
+  unit = (width - 2 * EDGE) / room.a;
+  const height = unit * room.b + 2 * EDGE;
+  canvas.style.width = width + "px";
+  canvas.style.height = height + "px";
+  canvas.width = Math.round(width * ratio);
+  canvas.height = Math.round(height * ratio);
+  g.setTransform(ratio, 0, 0, ratio, EDGE * ratio, EDGE * ratio);
+  draw();
+}
+
+function dot(x, y, r, color) {
+  g.beginPath();
+  g.arc(x * unit, y * unit, r * unit, 0, 2 * Math.PI);
+  g.fillStyle = color; g.fill();
+  g.lineWidth = 2; g.strokeStyle = "#fff"; g.stroke();
+}
+function line(x1, y1, x2, y2) {
+  g.beginPath(); g.moveTo(x1 * unit, y1 * unit); g.lineTo(x2 * unit, y2 * unit); g.stroke();
+}
+
+function draw() {
+  const {a, b, sensors, possible, escapes} = room;
+  const t = time % loop, now = sensors.map(s => sensorAt(s, t));
+  g.clearRect(-EDGE, -EDGE, a * unit + 2 * EDGE, b * unit + 2 * EDGE);
+
+  if (!escapes) {
+    g.fillStyle = "#bcd3fb";
+    for (const [x, y] of possible[Math.floor(t)] || []) g.fillRect((x - 0.5) * unit, (y - 0.5) * unit, unit, unit);
+  }
+
+  // covered area: all sensor squares as one shape, cut off at the walls
+  g.save();
+  g.beginPath(); g.rect(0, 0, a * unit, b * unit); g.clip();
+  g.beginPath();
+  for (const [x, y] of now) g.rect((x - 1) * unit, (y - 1) * unit, 2 * unit, 2 * unit);
+  g.fillStyle = "rgba(214, 34, 34, 0.34)"; g.fill();
+  g.restore();
+
+  g.strokeStyle = "rgba(29, 32, 37, 0.28)"; g.lineWidth = 1;
+  for (let x = 1; x < a; x++) line(x, 0, x, b);
+  for (let y = 1; y < b; y++) line(0, y, a, y);
+  g.strokeStyle = "#1d2025"; g.lineWidth = 3;
+  g.strokeRect(0, 0, a * unit, b * unit);
+
+  g.strokeStyle = "#d62222"; g.lineWidth = 3; g.lineCap = "round";
+  for (const s of sensors) line(s.x, s.y, s.x + (s.down ? 0 : s.L), s.y + (s.down ? s.L : 0));
+  for (const [x, y] of now) dot(x, y, 0.14, "#d62222");
+  if (escapes) {
+    // his whole path as a thin line
+    g.beginPath();
+    for (const [x, y] of room.paths[path].flat()) g.lineTo(x * unit, y * unit);
+    g.strokeStyle = "rgba(26, 86, 219, 0.45)"; g.lineWidth = 2; g.lineJoin = "round"; g.stroke();
+    dot(...thiefAt(t), 0.2, "#1a56db");
+  }
+
+  $("time").value = t;
+  $("clock").textContent = !escapes && t >= possible.length ? "caught" : `t = ${Math.floor(t)} of ${loop}`;
+}
+
+function frame(stamp) {
+  if (playing && room && last !== null) {
+    time = (time + Math.min(stamp - last, 100) / 1000 * STEPS_PER_SECOND) % loop;
+    draw();
+  }
+  last = stamp;
+  requestAnimationFrame(frame);
+}
+
+// ---- controls ----
+function setPlaying(on) { playing = on; $("play").textContent = on ? "Pause" : "Play"; }
+$("play").onclick = () => setPlaying(!playing);
+$("time").oninput = () => { if (!room) return; setPlaying(false); time = Math.min(+$("time").value, loop - 0.001); draw(); };
+const otherPath = by => { if (!room?.paths.length) return; path = (path + by + room.paths.length) % room.paths.length; time = 0; showPath(); draw(); };
+$("next").onclick = () => otherPath(1);
+$("previous").onclick = () => otherPath(-1);
+$("another").onclick = () => { variant++; show(); };
+$("speed").onchange = () => { path = 0; show(false); };          // same room, other speed
+for (const id of ["size", "sensors", ...CHECKS]) $(id).oninput = () => { variant = 0; show(); };
+addEventListener("resize", () => room && resize());
+
+for (const size of typeof SIZES === "undefined" ? ["8x8"] : SIZES) $("size").add(new Option(size.replace("x", " × "), size));
+$("size").value = "8x8";
+$("sensors").min = 1; $("sensors").max = 20; $("sensors").value = 6;
+for (const id of CHECKS) $(id).checked = id === "covered";     // also after a page reload
+$("speed").value = "1";
+setPlaying(playing);
+show();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
